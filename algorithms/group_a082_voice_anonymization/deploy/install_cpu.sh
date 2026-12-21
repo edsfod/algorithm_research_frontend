@@ -29,7 +29,7 @@ if [ "${SKIP_ASSET_CHECK:-0}" != 1 ]; then
   echo "assets match SHA256SUMS"
 fi
 
-apt-get update -y && apt-get install -y python3.11 python3.11-venv ffmpeg || apt-get install -y python3 python3-venv ffmpeg
+apt-get update -y && apt-get install -y python3.11 python3.11-venv ffmpeg rsync git || apt-get install -y python3 python3-venv ffmpeg rsync git
 PY=$(command -v python3.11 || command -v python3)
 mkdir -p "$DEST"
 rsync -a --delete --exclude .git --exclude cache --exclude work "$CODE/" "$DEST/code/"

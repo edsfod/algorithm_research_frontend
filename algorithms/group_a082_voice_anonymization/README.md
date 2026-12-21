@@ -103,7 +103,7 @@ Python 3.11、PyTorch 2.0.1，与 VPC 2024 框架相同。Linux 或 Windows 均�
 
 ```bash
 pip install torch==2.0.1 torchaudio==2.0.2          # 只有 CPU 时加 --index-url https://download.pytorch.org/whl/cpu
-pip install -e . "numpy<2" soundfile pyyaml tqdm matplotlib jiwer huggingface_hub fastapi uvicorn python-multipart pytest httpx2   # httpx2 是新版 Starlette 测试客户端的依赖
+pip install -e . "numpy<2" soundfile pyyaml tqdm matplotlib jiwer "huggingface_hub==0.25.2" fastapi uvicorn python-multipart pytest httpx2   # huggingface_hub 固定 0.25.2 以兼容 SpeechBrain 0.5.16；httpx2 是新版 Starlette 测试客户端的依赖
 pip install "openai-whisper @ git+https://github.com/openai/whisper@86098128c0b4f24f0e2aa2994de830614b474227" piper-tts==1.8.0 speechbrain==0.5.16
 pytest -q tests                                    # 不需要任何权重，约一分钟
 ```
@@ -119,6 +119,7 @@ python tests/fake_service.py --port 8765           # 浏览器打开 http://127.
 **2. 用真实模型跑网页演示。** 从网盘下载演示资产，解压后把 `webapp/config.example.yaml` 复制成 `webapp/config.yaml`，按注释填好路径：
 
 ```bash
+export TORCH_HOME=<资产目录>/torch                 # 复用网盘里的 WavLM 与 HiFi-GAN 权重，避免重复下载
 python webapp/server.py --config webapp/config.yaml --host 0.0.0.0 --port 8000
 ```
 
@@ -127,7 +128,8 @@ python webapp/server.py --config webapp/config.yaml --host 0.0.0.0 --port 8000
 **3. 部署到云服务器（CPU）。** Ubuntu 22.04/24.04 上一条命令装成 systemd 服务，资产目录的内容见脚本开头的注释：
 
 ```bash
-sudo bash deploy/install_cpu.sh /opt/a082 <资产目录>
+sudo bash deploy/install_cpu.sh /opt/a082 <资产目录>                       # 默认 base.en（4 GB 内存适用）
+sudo WHISPER_MODEL=medium.en bash deploy/install_cpu.sh /opt/a082 <资产目录> # 复现 8 GB 华为云与论文一致的 medium.en
 ```
 
 **4. 完整复现表 1。** 需要 GPU、VPC 2024 评测框架和数据集，按 [`docs/REPRODUCE.md`](docs/REPRODUCE.md) 的顺序执行。

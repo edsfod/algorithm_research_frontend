@@ -107,16 +107,9 @@ def tasks() -> list[Task]:
              after=f"python scripts/whisper_wer.py --vpc-root {R} --transcripts {W}/transcripts "
                    f"> {LOGS}/whisper_wer.txt 2>&1"),
         knn("knn1", "configs/knn1.yaml", [], 0),
-        # calibrate system 3's noise on dev, then write the closest setting into <work>/knn3.yaml
+        # calibration reference on dev (logged to g9.txt); main system 3 uses calibrated configs/knn3.yaml (delta=18.0)
         Task("g9", f"python scripts/calibrate_noise.py --vpc-root {R} --pool {POOL} > {LOGS}/g9.txt 2>&1",
-             ["pool.done"], 2, after=f"python - <<'PY'\n"
-             f"import json, re, yaml\n"
-             f"t = open('{LOGS}/g9.txt').read(); j = json.loads(t[t.rindex('\\n{{\\n') + 1:])\n"
-             f"where, delta = j['closest'].split('/')\n"
-             f"c = yaml.safe_load(open('configs/knn3.yaml'))\n"
-             f"c['noise'] = {{'where': where, 'delta': float(delta)}}\n"
-             f"open('{W}/knn3.yaml', 'w').write(yaml.safe_dump(c, sort_keys=False))\n"
-             f"print('knn3 noise:', c['noise'], j['wer'])\nPY"),
+             ["pool.done"], 2),
         Task("sysclf", f"python -m a082.bonus.sysclf train --vpc-root {R}", ["anon_knn1", "anon_tts"], 3),
         Task("sysclf_eval", f"mkdir -p {W}/bonus && python -m a082.bonus.sysclf eval --vpc-root {R} --sets eval "
              f"--json {W}/bonus/sysclf_eval.json", ["sysclf"], 3),   # needs a GPU: the model is saved on one
@@ -131,7 +124,7 @@ def tasks() -> list[Task]:
     T += [
         knn("knn1m", "configs/knn1m.yaml", [], 7),
         knn("knn2", "configs/knn2.yaml", [], 7),
-        knn("knn3", f"{W}/knn3.yaml", ["g9"], 7),
+        knn("knn3", "configs/knn3.yaml", [], 7),
         evaluate("_knn1m", ["anon_knn1m"], 8),
         evaluate("_knn2", ["anon_knn2"], 8, "2"),
         evaluate("_knn3", ["anon_knn3"], 8, "3"),

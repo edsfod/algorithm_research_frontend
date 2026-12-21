@@ -42,15 +42,19 @@ function verdictCell(v) {
     badge.textContent = '待测';
   } else {
     const keys = Object.entries(v).filter(([k]) => ['EER', 'UAR', 'WER'].includes(k));
-    const okAll = keys.every(([, s]) => s === 'ok');
-    badge.className = 'vbadge ' + (okAll ? 'ok' : 'warn');
+    const incomplete = Boolean(v.incomplete) || keys.length < 3;
+    const missingRef = v.qualitative === 'missing ref';
+    const okAll = !incomplete && keys.every(([, s]) => s === 'ok');
     const qFail = v.qualitative === 'not met';
-    if (qFail) badge.className = 'vbadge warn';
-    if (okAll && !qFail) {
+    if (okAll && !qFail && !missingRef) {
+      badge.className = 'vbadge ok';
       badge.textContent = '复现';
     } else {
       const parts = keys.filter(([, s]) => s !== 'ok').map(([k, s]) => `${k} ${s.replace(/^off by\s*/i, '')}`);
+      if (incomplete) parts.unshift('指标不完整');
+      if (missingRef) parts.push('缺少对照系统');
       if (qFail) parts.push('定性判据不通过');
+      badge.className = 'vbadge ' + ((incomplete || missingRef) && parts.length === 1 ? 'na' : 'warn');
       badge.textContent = parts.join(' · ');
     }
   }
@@ -87,7 +91,7 @@ function showTip(plot, r, anchorX, anchorY) {
   if (!tip) { tip = document.createElement('div'); tip.className = 'plot-tip'; plot.append(tip); }
   const id = r.row.startsWith('mix') ? '1+4' : r.row;
   const pStr = `论文：EER ${fmt(r.paper.EER)} / UAR ${fmt(r.paper.UAR)} / WER ${fmt(r.paper.WER)}`;
-  const oStr = r.ours ? `我们：EER ${fmt(r.ours.EER)} / UAR ${fmt(r.ours.UAR)} / WER ${fmt(r.ours.WER)}` : '我们：待测';
+  const oStr = r.ours ? `我们：EER ${fmt(r.ours.EER) ?? '待测'} / UAR ${fmt(r.ours.UAR) ?? '待测'} / WER ${fmt(r.ours.WER) ?? '待测'}` : '我们：待测';
   tip.innerHTML = `<b>ID ${id} · ${r.name}</b><div class="mono">${pStr}</div><div class="mono">${oStr}</div>`;
   tip.hidden = false;
   tip.style.left = anchorX > 62 ? `${anchorX - 3}%` : `${anchorX + 3}%`;
@@ -151,7 +155,7 @@ function renderPlot() {
         x1: xPct(r1.paper.EER), y1: yPct(r1.paper.UAR), x2: xPct(r4.paper.EER), y2: yPct(r4.paper.UAR),
         stroke: '#94A3B8', 'stroke-width': '0.38', 'stroke-dasharray': '1.6 1.2', 'stroke-opacity': '0.85'
       }));
-    } else if (r1.ours && r4.ours) {
+    } else if (r1.ours && r4.ours && r1.ours.EER != null && r1.ours.UAR != null && r4.ours.EER != null && r4.ours.UAR != null) {
       svg.append(svgEl('line', {
         x1: xPct(r1.ours.EER), y1: yPct(r1.ours.UAR), x2: xPct(r4.ours.EER), y2: yPct(r4.ours.UAR),
         stroke: '#94A3B8', 'stroke-width': '0.38', 'stroke-dasharray': '1.6 1.2', 'stroke-opacity': '0.85'
@@ -163,7 +167,7 @@ function renderPlot() {
   let anyOurs = false;
   for (const r of DATA.rows) {
     const c = GROUP_COLOR(r.row);
-    const hasOurs = r.ours && r.ours.EER !== null && r.ours.UAR !== null;
+    const hasOurs = r.ours && r.ours.EER != null && r.ours.UAR != null;
     if (VIEW !== 'ours') pts.push(makePoint(plot, r, r.paper.EER, r.paper.UAR, c, false));
     if (VIEW !== 'paper' && hasOurs) {
       pts.push(makePoint(plot, r, r.ours.EER, r.ours.UAR, c, true));
@@ -205,13 +209,15 @@ function makeBar(label, val, color) {
 // Admixture: our own endpoints and measurements throughout (the paper's numbers are in the table above).
 function renderMix() {
   const byRow = Object.fromEntries(DATA.rows.map(r => [r.row, r]));
-  if (!byRow['1'].ours || !byRow['4'].ours) return;
+  if (!byRow['1'] || !byRow['4'] || !byRow['1'].ours || !byRow['4'].ours
+      || byRow['1'].ours.EER == null || byRow['4'].ours.EER == null) return;
   const k = byRow['1'].ours.EER, t = byRow['4'].ours.EER;
   const b = DATA.bonus || {};
   const knnOnly = b.mix_knn_only || {}, routed = b.mix_separated || {}, layers = b.mix_layers || {};
   const out = ['0.2', '0.325', '0.4'].map(p => {
     const lin = (1 - Number(p)) * k + Number(p) * t;
-    const act = byRow['mix' + p].ours ? byRow['mix' + p].ours.EER : null;
+    const act = (byRow['mix' + p] && byRow['mix' + p].ours && byRow['mix' + p].ours.EER != null)
+      ? byRow['mix' + p].ours.EER : null;
     const row = document.createElement('div');
     row.className = 'mixrow';
     const lab = document.createElement('div');
