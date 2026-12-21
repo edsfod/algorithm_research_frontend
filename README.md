@@ -142,7 +142,7 @@ npm run dev
 | 系统 6 WavLM 转换 + 对抗 | 同上 | [output_wc6](public/samples/group_a082_voice_anonymization/output_wc6.wav) | `system=wc6` | 转到所有输入共用的目标说话人 VoxCeleb id10986；相似度 0.151；系统 5–8 不受种子影响 |
 | 系统 8 WavLM 转换 + 对抗与离散目标 | 同上 | [output_wc8](public/samples/group_a082_voice_anonymization/output_wc8.wav) | `system=wc8` | 同一目标说话人；相似度 0.136；没有出现论文中离散目标带来的可懂度下降（原因见下文主要结论） |
 
-**论文表 1 的复现结果。** 按 VoicePrivacy 2024 官方协议在 LibriSpeech dev/test 与 IEMOCAP 上评测（EER 为四个子集平均，UAR 与 WER 为 dev/test 两个子集平均，%；括号里是论文的数字）。判定按逐行设定的容差（例如系统 1、2 与混合：UAR ±2、WER ±0.3；系统 6–8 用定性判据，见 [`a082/eval/targets.py`](algorithms/group_a082_voice_anonymization/a082/eval/targets.py)）：5 行复现，7 行部分复现；其中系统 7 的定性判据不通过（论文 WER 升至 10.16，本组实测 2.70）。
+**论文表 1 的复现结果。** 按 VoicePrivacy 2024 官方协议在 LibriSpeech dev/test 与 IEMOCAP 上评测（EER 为四个子集平均，UAR 与 WER 为 dev/test 两个子集平均，%；括号里是论文的数字）。判定按逐行设定的容差（例如系统 1、2 与混合：UAR ±2、WER ±0.3；系统 6–8 以定性判据为主，网页与表 3-3 另附事后统一的参考数值容差 EER ±3、UAR ±3、WER ±2，详见 [`a082/eval/targets.py`](algorithms/group_a082_voice_anonymization/a082/eval/targets.py) 与 `scripts/make_web_results.py`）：5 行复现，7 行部分复现；其中系统 7 的定性判据不通过（论文 WER 升至 10.16，本组实测 2.70）。
 
 | 表 1 | 系统 | EER ↑ | UAR ↑ | WER ↓ | 判定 |
 | --- | --- | --- | --- | --- | --- |
