@@ -102,16 +102,23 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     table = json.loads(args.table.read_text(encoding="utf-8"))
+    raw_rows = table["rows"] if isinstance(table, dict) else table
     rows, seen = [], set()
-    for r in table["rows"]:
-        row = SUFFIX_TO_ROW.get(r["suffix"])
-        if row is None or row in seen:
+    for r in raw_rows:
+        row = SUFFIX_TO_ROW.get(r.get("suffix")) or r.get("row")
+        if row is None or row not in NAMES or row in seen:
             continue
         seen.add(row)
-        paper = {"EER": r["paper_eer"], "UAR": r["paper_uar"], "WER": r["paper_wer"]}
-        ours = None
-        if r["eer"] is not None:
-            ours = {"EER": round(r["eer"], 3), "UAR": round(r["uar"], 3), "WER": round(r["wer"], 3)}
+        if "paper" in r:
+            paper = r["paper"]
+            raw_ours = r.get("ours")
+            ours = ({k: round(raw_ours[k], 3) for k in ("EER", "UAR", "WER")
+                     if raw_ours.get(k) is not None}
+                    if raw_ours and raw_ours.get("EER") is not None else None)
+        else:
+            paper = {"EER": r["paper_eer"], "UAR": r["paper_uar"], "WER": r["paper_wer"]}
+            ours = ({"EER": round(r["eer"], 3), "UAR": round(r["uar"], 3), "WER": round(r["wer"], 3)}
+                    if r.get("eer") is not None else None)
         rows.append({"row": row, "suffix": r["suffix"], "name": NAMES[row],
                      "paper": paper, "ours": ours, "verdict": verdict(row, ours or {}, paper)})
     order = {k: i for i, k in enumerate(["0", "1", "2", "3", "4", "mix0.2", "mix0.325", "mix0.4",

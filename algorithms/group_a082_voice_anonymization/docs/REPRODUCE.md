@@ -18,10 +18,13 @@
 - **网络：** 能访问 Hugging Face（或镜像 `https://hf-mirror.com`）、PyTorch 与 conda 的软件源；GitHub 访问不畅时见第 1 节的 `GH_ASSETS`。
 - **账号：** 一个已接受 [ProgramComputer/voxceleb](https://huggingface.co/datasets/ProgramComputer/voxceleb) 使用条款的 Hugging Face 账号（VoxCeleb1 用作 kNN-VC 的目标说话人池）。
 
-下文约定 `W` 为工作目录（例如 `/root/a082`），`R=$W/vpc2024` 为 VPC 2024 评测框架的目录。除安装外，所有 Python 命令都在本仓库根目录下、激活评测框架的环境之后运行：
+下文约定 `W` 为工作目录（例如 `/root/a082`），`R=$W/vpc2024` 为 VPC 2024 评测框架的目录。除前端外，所有安装与 Python 命令均先进入算法目录 `cd algorithms/group_a082_voice_anonymization`，并在激活评测框架的环境之后运行：
 
 ```bash
-cd $R && source env.sh && cd -
+cd algorithms/group_a082_voice_anonymization
+export W=/root/a082
+export R="$W/vpc2024"
+cd "$R" && source env.sh && cd -
 ```
 
 ## 1. 安装（约 1 h，大部分时间在下载）
@@ -68,7 +71,8 @@ python -m a082.knnvc.pool build $W/pool_vox1.json $W/cache/pool_vox1
 ## 4. kNN-VC 系统（表 1 第 1–3 行）与级联系统（第 4 行）
 
 ```bash
-python scripts/calibrate_noise.py --vpc-root $R --pool $W/cache/pool_vox1    # 第 3 行加噪参数的标定（约 0.5 h）
+python scripts/calibrate_noise.py --vpc-root $R --pool $W/cache/pool_vox1    # 粗扫位置与幅度（约 0.5 h）
+python scripts/calibrate_noise.py --vpc-root $R --pool $W/cache/pool_vox1 --n 200 --combos matching:16,matching:18,matching:20
 for s in knn1 knn2 knn3 knn1m; do
   python -m a082.knnvc.anonymize --config configs/$s.yaml --pool $W/cache/pool_vox1 --vpc-root $R --sets all
   python -m a082.eval.vpc run --vpc-root $R --suffix _$s
@@ -78,7 +82,7 @@ python -m a082.cascade.anonymize --vpc-root $R --piper-model $W/cache/piper/en_U
 python -m a082.eval.vpc run --vpc-root $R --suffix _tts
 ```
 
-`calibrate_noise.py` 打印各组参数在 dev 集上的 WER，把最接近论文第 3 行 WER（11.993）的一组写进 `configs/knn3.yaml`。`knn1m` 是我们加的变体（多集合池化），论文没有对应数字。每个系统的匿名化约 4–10 h（级联 15–30 h），评测约 3–11 h，其中大部分是在匿名化后的 train-clean-360 上重新训练攻击者的说话人验证模型。
+`calibrate_noise.py` 打印各组参数在 dev 集上的 WER（不会自动改写 YAML）；`configs/knn3.yaml` 默认已写入经 200 句 dev 细扫标定后的最优值（`where: matching, delta: 18.0`）。`knn1m` 是我们加的变体（多集合池化），论文没有对应数字。每个系统的匿名化约 4–10 h（级联 15–30 h），评测约 3–11 h，其中大部分是在匿名化后的 train-clean-360 上重新训练攻击者的说话人验证模型。
 
 **多卡并行：** 匿名化加 `--shard i/n`，每卡一个进程，全部完成后再用 `--finalize-only` 运行一次；评测要同时跑几个时，每个加 `--workspace auto` 并用 `CUDA_VISIBLE_DEVICES` 各占一张卡（每次评测在独立的框架副本里运行，结束后把结果移回 `$R/exp`）。
 
@@ -127,7 +131,7 @@ done
 | 先按系统分离、再分别训练的攻击者 | `python -m a082.bonus.sysclf split --vpc-root $R --mix-suffix _mix0p4 --p 0.4`；`python -m a082.bonus.attack train --vpc-root $R --mix-suffix _mix0p4 --subset X`（X 依次取 `pred_knn`、`pred_tts`、`true_knn`、`true_tts`） |
 | 按测试句来源拆分 EER | `python -m a082.bonus.attack analyse --vpc-root $R --mix-suffix _mix0p4 --labels work/bonus/labels/mix0p4 --models single=exp/asv_anon_mix0p4 knn=exp/asv_anon_mix0p4__pred_knn tts=exp/asv_anon_mix0p4__pred_tts --json $W/bonus/attack_mix0p4.json` |
 | 改进 A：级联输出再经 kNN-VC | `python -m a082.knnvc.anonymize --config configs/ttsknn.yaml --source-suffix _tts --pool $W/cache/pool_vox1 --vpc-root $R --sets all`；`python -m a082.admix --vpc-root $R --tts-suffix _ttsknn --out-suffix _mixA0p4 --p 0.4`，然后评测并重复上面两行 |
-| 改进 B：按说话人固定所用系统 | `python -m a082.admix --vpc-root $R --level spk --p 0.4`，评测 `_mix0p4spk`，分离与攻击时加 `--level spk` |
+| 改进 B：按说话人固定所用系统 | `python -m a082.admix --vpc-root $R --level spk --p 0.4`，评测 `_mix0p4spk`；`sysclf split` 时加 `--level spk --mix-suffix _mix0p4spk`，`attack train/analyse` 只需指定 `--mix-suffix _mix0p4spk`（无需 `--level`） |
 | 有损转码后的隐私与可用性 | `python -m a082.bonus.transcode make --vpc-root $R --suffix _knn1 --codec opus12k`；`python -m a082.bonus.transcode evaluate --vpc-root $R --suffix _knn1 --codec opus12k`；对 `_orig`、`_tts`、`_mix0p4` 同样运行 |
 
 ## 8. 汇总

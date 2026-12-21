@@ -15,13 +15,13 @@
 | 成员 | 分工 |
 | --- | --- |
 | 刘心铭 | 选题与复现规划；全部系统与评测流程的实现（kNN-VC 系列、级联、混合、WavLM 转换模型、评测封装）；语料与评测环境搭建；表 1 中 ID 0–5、1M、三个混合与图 4 扫描的匿名化与评测；加分实验（系统分类器、分离攻击、改进 A/B、有损转码）；ID 5、6 训练；网页后端与前端初版；审核 ID 7、8 首轮训练并修正重训、评测；说话人信息探针与单元错误率检查；课程平台接入 |
-| 邱子骞 | 交接后的环境恢复；ID 6 的匿名化与评测；ID 7、8 的首轮训练、匿名化与评测（作为修正重训的对照）；修复评测封装的两处缺陷；结果表、网页数据与前端改进；部署脚本与华为云部署（含升级到 8 GB 并部署与论文一致的 Whisper medium.en；提供 OOM 日志，定位镜像默认 `swappiness=0` 导致服务被杀；三轮线上压力测试与代码内存审计，发现的频谱图并发绘制与上传大小两处问题已修复）；情绪定向坍缩等问题分析 |
+| 邱子骞 | ID 6 匿名化评测与 ID 7、8 阶段训练验证；修复评测封装 `judge()` 的两处缺陷（变量遮蔽报错与定性判据静默失效）；混合超线性精确恒等式推导与三层定量分解（+6.11 / +1.36 / +6.32）；跨系统情感类别召回率与固定 SER 域偏置分析；结果表、网页三页前端 UI/UX 升级与音频并发播放修复；华为云 ECS 线上部署（部署 Whisper medium.en、定位镜像默认 `swappiness=0` 引发的 OOM 并完成三轮 40 次压力测试与代码内存审计） |
 
 说话人匿名化是一种针对声纹识别的**主动防御**：在语音公开或上传之前，把其中"是谁在说"的信息去掉，同时尽量保留"说了什么"和情感，使攻击者的说话人验证系统无法把匿名化后的语音和原说话人对上。本方法的输入是一段英语语音，输出是换成其他说话人音色、内容不变的语音。目标效果按 VoicePrivacy 2024 的协议衡量：攻击者的等错误率 EER 越高越好，语音识别词错误率 WER 越低越好，情感识别的非加权平均召回率 UAR 越高越好。
 
 ## 2. 论文与代码来源
 
-- **论文：** Li Xinyuan et al., *HLTCOE JHU Submission to the Voice Privacy Challenge 2024*, Proc. Symposium on Security and Privacy in Speech Communication (SPSC) 2024, pp. 61–66。[doi:10.21437/SPSC.2024-11](https://doi.org/10.21437/SPSC.2024-11)，[arXiv:2409.08913](https://arxiv.org/abs/2409.08913)。论文没有公开代码。
+- **论文：** Li Xinyuan et al., *HLTCOE JHU Submission to the Voice Privacy Challenge 2024*, Proc. Symposium on Security and Privacy in Speech Communication (SPSC) 2024, pp. 61–66。[doi:10.21437/SPSC.2024-11](https://doi.org/10.21437/SPSC.2024-11)，[arXiv:2409.08913](https://arxiv.org/abs/2409.08913)。
 - **使用的开源项目（只加载预训练权重，或原样调用）：**
 
   | 组件 | 来源与版本 | 许可 |
@@ -37,7 +37,7 @@
 
 ## 3. 本组实现内容
 
-论文的方法全部由本组自己实现（论文没有公开代码）；公开组件只用其预训练权重，见第 2 节。
+论文表 1 的全部匿名化系统均由本组自行实现；公开组件只加载预训练权重，见第 2 节。
 
 | 功能 | 完成状态 | 实现位置与验证方式 |
 | --- | --- | --- |
@@ -63,7 +63,7 @@
 | --- | --- | --- | --- |
 | `system` | 下拉选择 | `knn1`；可选 `knn1`、`knn1m`、`knn2`、`knn3`、`tts`、`mix`、`wc5`、`wc6`、`wc7`、`wc8` | 匿名化系统，对应论文表 1 的 ID 1、1M、2、3、4、1+4、5、6、7、8 |
 | `seed` | 文本，可选 | 留空则随机生成 | 相当于句子编号：相同种子得到相同的随机选择（目标说话人、长度因子、噪声、合成音色、混合抽签）；系统 5–8 不受影响 |
-| `mix_p` | 数值，可选 | 0.4；0–1，步长 0.05 | 只对 `mix` 有效：这句话以概率 p 交给级联，否则交给 kNN-VC |
+| `mix_p` | 数值，可选 | 0.4；0–1，步长 0.025 | 只对 `mix` 有效：这句话以概率 p 交给级联，否则交给 kNN-VC |
 
 | 输出 | 文件类型 | 含义 |
 | --- | --- | --- |
@@ -87,7 +87,7 @@
 cd algorithms/group_a082_voice_anonymization
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install --index-url https://download.pytorch.org/whl/cpu torch==2.0.1 torchaudio==2.0.2
-pip install -e . "numpy<2" soundfile pyyaml tqdm matplotlib fastapi uvicorn python-multipart pytest httpx2 \
+pip install -e . "numpy<2" soundfile pyyaml tqdm matplotlib jiwer fastapi uvicorn python-multipart pytest httpx2 \
     speechbrain==0.5.16 "huggingface_hub==0.25.2" piper-tts==1.8.0 \
     "openai-whisper @ git+https://github.com/openai/whisper@86098128c0b4f24f0e2aa2994de830614b474227"
 pytest -q tests          # 不需要权重，约 1 分钟
@@ -142,7 +142,7 @@ npm run dev
 | 系统 6 WavLM 转换 + 对抗 | 同上 | [output_wc6](public/samples/group_a082_voice_anonymization/output_wc6.wav) | `system=wc6` | 转到所有输入共用的目标说话人 VoxCeleb id10986；相似度 0.151；系统 5–8 不受种子影响 |
 | 系统 8 WavLM 转换 + 对抗与离散目标 | 同上 | [output_wc8](public/samples/group_a082_voice_anonymization/output_wc8.wav) | `system=wc8` | 同一目标说话人；相似度 0.136；没有出现论文中离散目标带来的可懂度下降（原因见下文主要结论） |
 
-**论文表 1 的复现结果。** 按 VoicePrivacy 2024 官方协议在 LibriSpeech dev/test 与 IEMOCAP 上评测，四个子集的平均值（%），括号里是论文的数字。判定按逐行设定的容差（例如系统 1、2 与混合：UAR ±2、WER ±0.3；系统 6–8 用定性判据，见 [`a082/eval/targets.py`](algorithms/group_a082_voice_anonymization/a082/eval/targets.py)）：5 行复现，7 行部分复现。
+**论文表 1 的复现结果。** 按 VoicePrivacy 2024 官方协议在 LibriSpeech dev/test 与 IEMOCAP 上评测（EER 为四个子集平均，UAR 与 WER 为 dev/test 两个子集平均，%；括号里是论文的数字）。判定按逐行设定的容差（例如系统 1、2 与混合：UAR ±2、WER ±0.3；系统 6–8 用定性判据，见 [`a082/eval/targets.py`](algorithms/group_a082_voice_anonymization/a082/eval/targets.py)）：5 行复现，7 行部分复现；其中系统 7 的定性判据不通过（论文 WER 升至 10.16，本组实测 2.70）。
 
 | 表 1 | 系统 | EER ↑ | UAR ↑ | WER ↓ | 判定 |
 | --- | --- | --- | --- | --- | --- |
@@ -156,10 +156,10 @@ npm run dev
 | 1+4 | 混合 p = 0.4 | 40.53 (40.81) | 44.88 (47.09) | 3.25 (3.33) | 部分复现 |
 | 5 | WavLM 转换（基础） | 7.04 (8.54) | 52.84 (54.75) | 2.53 (3.01) | 复现 |
 | 6 | + 说话人对抗 | 12.83 (11.60) | 50.63 (50.62) | 2.64 (4.23) | 复现 |
-| 7 | + 离散 CTC | 8.78 (13.73) | 46.81 (43.56) | 2.70 (10.16) | 部分复现 |
+| 7 | + 离散 CTC | 8.78 (13.73) | 46.81 (43.56) | 2.70 (10.16) | 部分复现（定性判据不通过） |
 | 8 | 两者都加 | 11.45 (13.88) | 46.23 (43.50) | 2.70 (10.83) | 部分复现 |
 
-主要结论：原始语音三项指标与官方数字逐位相同，说明评测链路正确；隐私—效用的权衡、各方法的隐私排序和混合的超线性收益都复现了（$p = 0.4$ 时 EER 40.53，比两个系统按比例的线性插值 26.74 高 13.8）；kNN-VC 系列 EER 偏高约 4.3；系统 7、8 没有出现论文中离散目标带来的可懂度下降，原因是我们的转换模型逐帧输出、保留逐帧重建损失，CTC 项几乎不起作用。分析与加分实验的完整结果见课程报告。
+主要结论：原始语音三项指标与官方数字逐位相同，说明评测链路正确；隐私—效用的主要权衡关系与混合的超线性现象均已复现（$p = 0.4$ 时 EER 40.53，比两个系统按比例的线性插值 26.74 高 13.8；部分系统间排序如 ID 1 与 ID 5 因 ID 1 的 EER 偏高约 4.3 而与论文相反）。将 $p = 0.4$ 超出线性插值的 13.8 分解为三层：注册模板被稀释 +6.11、训练集投毒（论文的解释）+1.36、单一全局阈值 +6.32——约九成来自评测协议的两项规定，论文归因的训练集投毒只占约一成（攻击者能以 0.9999 准确率分辨系统，仅用 kNN-VC 部分训练即可降至 32.85，按说话人固定分配降至 19.45；不受协议限制的攻击者估计可使 EER 回到线性插值附近）。系统 7、8 未出现论文中离散目标带来的可懂度下降，原因是帧同步转换模型输出定长且保留逐帧重建，CTC 项几乎不起作用。完整分析见课程报告。
 
 ## 8. 验证与已知限制
 

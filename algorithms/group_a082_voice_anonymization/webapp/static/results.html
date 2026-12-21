@@ -92,7 +92,7 @@
     <h2 id="poison" class="title">混合系统的 EER 为什么“超出线性插值”</h2>
     <div class="mech-box">
       <strong>原论文的解释：</strong>攻击者在混合语音上训练单一识别器，级联语音的音色与说话人标签无关，相当于对训练集"投毒"。<br>
-      <strong>我们的拆解：</strong>超出线性插值的部分可以拆成三层：<strong>注册模板被稀释</strong>（注册语音也按句抛硬币，同一人的模板里混进了级联的声音）、<strong>训练集投毒</strong>、<strong>单一全局阈值</strong>（两个系统的分数分布不在同一尺度，却共用一个阈值）。投毒只占约一成，<strong>约九成来自评测协议的结构</strong>。不受这条协议限制的攻击者按系统设阈值、按系统建注册模板，估计能让 EER 回到线性插值附近；按说话人固定分配时实测只有 <strong>19.45%</strong>，低于线性插值。结论：超出线性插值的部分约九成来自评测协议，论文归因的训练集投毒只占约一成。<br>
+      <strong>我们的分析：</strong>超出线性插值的部分可以分解为三层：<strong>注册模板被稀释</strong>（注册语音也按句随机选系统，同一人的模板里混进了级联的声音）、<strong>训练集投毒</strong>、<strong>单一全局阈值</strong>（两个系统的分数分布不在同一尺度，却共用一个阈值）。投毒只占约一成，<strong>约九成来自评测协议的结构</strong>。不受这条协议限制的攻击者按系统设阈值、按系统建注册模板，估计能让 EER 回到线性插值附近；按说话人固定分配时实测只有 <strong>19.45%</strong>，低于线性插值。结论：超出线性插值的部分约九成来自评测协议，论文归因的训练集投毒只占约一成。<br>
       <span id="layers" class="mono"></span>
     </div>
     <div id="mix" style="display: flex; flex-direction: column; gap: 14px"></div>

@@ -55,7 +55,7 @@
       "default": 0.4,
       "min": 0,
       "max": 1,
-      "step": 0.05,
+      "step": 0.025,
       "required": false,
       "help": "选择 1+4 时，这句话以概率 p 交给级联、否则交给 kNN-VC；论文用 0.2、0.325、0.4。"
     }
