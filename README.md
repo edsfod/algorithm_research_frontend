@@ -98,10 +98,12 @@ pytest -q tests          # 不需要权重，约 1 分钟
 **1. 启动算法服务。** 三种方式任选一种：
 
 - **直接用已部署的服务（默认）：** 方法配置里的接口已经是 `http://119.3.187.247:8000/process`，不用做任何事。
-- **本机启动真实模型：** 网盘资产解压到 `<资产目录>` 并校验（`cd <资产目录> && sha256sum -c SHA256SUMS`），然后在 `algorithms/group_a082_voice_anonymization/` 下把 `webapp/config.example.yaml` 复制为 `webapp/config.yaml`，把 `pool`、`piper_model`、`wavlm_conv` 的路径改成 `<资产目录>` 下的对应文件（只有 CPU 时可把 `whisper_model` 改成 `base.en`，快得多），再启动：
+- **本机启动真实模型：** 先将网盘资产解压到本机目录，在 `algorithms/group_a082_voice_anonymization/` 下把 `webapp/config.example.yaml` 复制为 `webapp/config.yaml`，把 `pool`、`piper_model`、`wavlm_conv` 的路径改成对应文件（只有 CPU 时可把 `whisper_model` 改成 `base.en`，快得多），再校验资产并启动：
 
   ```bash
-  export TORCH_HOME=<资产目录>/torch
+  export ASSETS="/请替换为实际资产目录"
+  (cd "$ASSETS" && sha256sum -c SHA256SUMS)
+  export TORCH_HOME="$ASSETS/torch"
   python webapp/server.py --config webapp/config.yaml --host 127.0.0.1 --port 8000
   ```
 

@@ -116,10 +116,12 @@ pytest -q tests                                    # 不需要任何权重，约
 python tests/fake_service.py --port 8765           # 浏览器打开 http://127.0.0.1:8765
 ```
 
-**2. 用真实模型跑网页演示。** 从网盘下载演示资产，解压后把 `webapp/config.example.yaml` 复制成 `webapp/config.yaml`，按注释填好路径：
+**2. 用真实模型跑网页演示。** 从网盘下载演示资产，解压后把 `webapp/config.example.yaml` 复制成 `webapp/config.yaml`，按注释填好路径，校验资产后启动：
 
 ```bash
-export TORCH_HOME=<资产目录>/torch                 # 复用网盘里的 WavLM 与 HiFi-GAN 权重，避免重复下载
+export ASSETS="/请替换为实际资产目录"
+(cd "$ASSETS" && sha256sum -c SHA256SUMS)
+export TORCH_HOME="$ASSETS/torch"                  # 复用网盘里的 WavLM 与 HiFi-GAN 权重，避免重复下载
 python webapp/server.py --config webapp/config.yaml --host 0.0.0.0 --port 8000
 ```
 
@@ -128,11 +130,14 @@ python webapp/server.py --config webapp/config.yaml --host 0.0.0.0 --port 8000
 **3. 部署到云服务器（CPU）。** Ubuntu 22.04/24.04 上一条命令装成 systemd 服务，资产目录的内容见脚本开头的注释：
 
 ```bash
-sudo bash deploy/install_cpu.sh /opt/a082 <资产目录>                       # 默认 base.en（4 GB 内存适用）
-sudo WHISPER_MODEL=medium.en bash deploy/install_cpu.sh /opt/a082 <资产目录> # 复现 8 GB 华为云与论文一致的 medium.en
+export ASSETS="/请替换为实际资产目录"
+sudo bash deploy/install_cpu.sh /opt/a082 "$ASSETS"                       # 默认 base.en（4 GB 内存适用）
+sudo WHISPER_MODEL=medium.en bash deploy/install_cpu.sh /opt/a082 "$ASSETS" # 复现 8 GB 华为云与论文一致的 medium.en
 ```
 
-**4. 完整复现表 1。** 需要 GPU、VPC 2024 评测框架和数据集，按 [`docs/REPRODUCE.md`](docs/REPRODUCE.md) 的顺序执行。
+**4. 完整复现表 1。** 需要 GPU、VPC 2024 评测框架和数据集，按 [`docs/REPRODUCE.md`](docs/REPRODUCE.md) 的手动流程顺序执行。
+
+> **警告（批处理编排脚本含自动关机逻辑）：** `scripts/batch_queue.py`、`scripts/guard.sh`、`scripts/lanes.sh` 是针对按时计费 GPU 租赁实例设计的实验编排工具，常规手动复现无需运行。其中 `batch_queue.py` 在无任务可执行超过 600 秒后默认尝试执行 `shutdown`，`guard.sh` 也包含自动关机机制，**禁止在共享服务器或未获关机授权的机器上直接运行**；如确需使用，必须提前通过 `mkdir -p "$W" && touch "$W/no_shutdown"` 禁用自动关机。此外，`batch_queue.py` 部分任务依赖 `$W/done/pool.done` 等完成标记（由 `lanes.sh` 创建，手动构建目标池不会自动生成），不能未经检查直接衔接手动流程。建议直接按照 [`docs/REPRODUCE.md`](docs/REPRODUCE.md) 的手动步骤复现。
 
 ## 数据与许可
 

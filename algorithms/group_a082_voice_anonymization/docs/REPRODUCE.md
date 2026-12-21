@@ -26,16 +26,26 @@ export W=/root/a082
 export R="$W/vpc2024"
 ```
 
+> **警告（批处理编排脚本含自动关机逻辑）：** `scripts/batch_queue.py`、`scripts/guard.sh`、`scripts/lanes.sh` 是针对按时计费 GPU 租赁实例设计的实验编排工具，常规手动复现无需运行。其中 `batch_queue.py` 在无任务可执行超过 600 秒后默认尝试执行 `shutdown`，`guard.sh` 也存在自动关机机制，**禁止在共享服务器或未获关机授权的机器上直接运行**；如确需使用，必须提前执行 `mkdir -p "$W" && touch "$W/no_shutdown"` 禁用自动关机。此外，`batch_queue.py` 部分任务依赖 `$W/done/pool.done` 等完成标记（由 `lanes.sh` 创建，手动构建目标池不会自动生成），不能未经检查直接衔接手动复现流程。推荐直接按照本文后续章节的手动流程执行。
+
 ## 1. 安装（约 1 h，大部分时间在下载）
 
-先配置 Hugging Face 凭据（可直接导出 `HF_TOKEN`，或安装后用 `huggingface-cli login`），再运行安装脚本；脚本结束后在当前终端激活评测框架环境（脚本内部 `source env.sh` 只在子进程生效）：
+先配置 Hugging Face 凭据（已完成 Hugging Face 登录的用户可跳过以下三行交互式读取命令），再在独立的 Bash 会话中运行安装脚本并激活评测框架环境（脚本内部 `source env.sh` 只在子进程生效）。任一步失败时脚本会立即退出，确认安装与环境自检全部成功后再继续第 2 节的正确性检查：
 
 ```bash
-export HF_TOKEN=<你的只读token>             # 或已装 huggingface_hub CLI 时运行 huggingface-cli login
+# 已完成 Hugging Face 登录的用户可跳过以下三行
+read -rsp "Hugging Face Token: " HF_TOKEN
+echo
+export HF_TOKEN
+
 set -o pipefail
-HF_ENDPOINT=https://hf-mirror.com bash scripts/cloud_setup.sh "$W" 2>&1 | tee setup.log
-cd "$R" && source env.sh && cd -
-python -c "import torch, a082; print(torch.__version__)"
+
+HF_ENDPOINT=https://hf-mirror.com \
+  bash scripts/cloud_setup.sh "$W" 2>&1 | tee setup.log || exit 1
+
+cd "$R" && source env.sh && cd - || exit 1
+
+python -c "import torch, a082; print(torch.__version__)" || exit 1
 ```
 
 脚本依次：测磁盘速度；在后台并行下载 LibriSpeech train-clean-360（核对 OpenSLR 公布的 md5）与 VoxCeleb1；从官方仓库取 VPC 2024 评测框架（固定到提交 `0ef5506`）并建环境；安装本项目、Whisper 和 Piper；按官方清单重建 libri_dev / libri_test 并逐句核对时长；准备评测框架的预训练模型、kNN-VC 的 WavLM 与 HiFi-GAN 权重、Piper 音色；准备 IEMOCAP。最后打印 `setup done`。
@@ -129,14 +139,89 @@ done
 
 ## 7. 扩展实验
 
-| 实验 | 命令 |
-|---|---|
-| 区分混合系统中两类输出的分类器 | `python -m a082.bonus.sysclf train --vpc-root $R`；`python -m a082.bonus.sysclf eval --vpc-root $R --sets eval --json $W/bonus/sysclf_eval.json` |
-| 先按系统分离、再分别训练的攻击者 | `python -m a082.bonus.sysclf split --vpc-root $R --mix-suffix _mix0p4 --p 0.4`；`python -m a082.bonus.attack train --vpc-root $R --mix-suffix _mix0p4 --subset X`（X 依次取 `pred_knn`、`pred_tts`、`true_knn`、`true_tts`） |
-| 按测试句来源拆分 EER | `python -m a082.bonus.attack analyse --vpc-root "$R" --mix-suffix _mix0p4 --labels work/bonus/labels/mix0p4 --models single=exp/asv_anon_mix0p4 knn=exp/asv_anon_mix0p4__pred_knn tts=exp/asv_anon_mix0p4__pred_tts true_knn=exp/asv_anon_mix0p4__true_knn true_tts=exp/asv_anon_mix0p4__true_tts --json "$W/bonus/attack_mix0p4.json"`（后两项用于同时计算 `routed_true`） |
-| 改进 A：级联输出再经 kNN-VC | 生成与评测：`python -m a082.knnvc.anonymize --config configs/ttsknn.yaml --source-suffix _tts --pool "$W/cache/pool_vox1" --vpc-root "$R" --sets all`；`python -m a082.admix --vpc-root "$R" --tts-suffix _ttsknn --out-suffix _mixA0p4 --p 0.4`；`python -m a082.eval.vpc run --vpc-root "$R" --suffix _mixA0p4`。未重训旧分类器检测：`sysclf split --vpc-root "$R" --mix-suffix _mixA0p4 --p 0.4`。知情攻击者重训分类器与分离攻击：`python -m a082.bonus.sysclf train --vpc-root "$R" --knn-suffix _knn1 --tts-suffix _ttsknn --out "$W/bonus/sysclf_A.pt"`；`python -m a082.bonus.sysclf eval --vpc-root "$R" --model "$W/bonus/sysclf_A.pt" --sets eval --json "$W/bonus/sysclf_A_eval.json"`；`python -m a082.bonus.sysclf split --vpc-root "$R" --model "$W/bonus/sysclf_A.pt" --mix-suffix _mixA0p4 --p 0.4 --name predA --no-true`；再对 `_mixA0p4` 依次用 `--subset predA_knn` / `predA_tts` / `true_knn` / `true_tts` 跑 `attack train`，最后用 `--labels work/bonus/labels/mixA0p4_predA`、`--models single=exp/asv_anon_mixA0p4 knn=exp/asv_anon_mixA0p4__predA_knn tts=exp/asv_anon_mixA0p4__predA_tts true_knn=exp/asv_anon_mixA0p4__true_knn true_tts=exp/asv_anon_mixA0p4__true_tts --json "$W/bonus/attack_mixA0p4.json"` 跑 `attack analyse` |
-| 改进 B：按说话人固定所用系统 | `python -m a082.admix --vpc-root "$R" --level spk --p 0.4`；`python -m a082.eval.vpc run --vpc-root "$R" --suffix _mix0p4spk`；`python -m a082.bonus.sysclf split --vpc-root "$R" --mix-suffix _mix0p4spk --p 0.4 --level spk`；对 `_mix0p4spk` 跑 `attack train`（`pred_knn` / `pred_tts` / `true_knn` / `true_tts`，无需 `--level`）；`python -m a082.bonus.attack analyse --vpc-root "$R" --mix-suffix _mix0p4spk --labels work/bonus/labels/mix0p4spk --models single=exp/asv_anon_mix0p4spk knn=exp/asv_anon_mix0p4spk__pred_knn tts=exp/asv_anon_mix0p4spk__pred_tts true_knn=exp/asv_anon_mix0p4spk__true_knn true_tts=exp/asv_anon_mix0p4spk__true_tts --json "$W/bonus/attack_mix0p4spk.json"` |
-| 有损转码后的隐私与可用性 | `python -m a082.bonus.transcode make --vpc-root $R --suffix _knn1 --codec opus12k`；`python -m a082.bonus.transcode evaluate --vpc-root $R --suffix _knn1 --codec opus12k`；对 `_orig`、`_tts`、`_mix0p4` 同样运行 |
+### 7.1 系统分类器、分离攻击与按测试句来源拆分 EER（`_mix0p4`）
+
+```bash
+# 1. 训练并评测区分 kNN-VC 与级联输出的分类器
+python -m a082.bonus.sysclf train --vpc-root "$R"
+python -m a082.bonus.sysclf eval --vpc-root "$R" --sets eval --json "$W/bonus/sysclf_eval.json"
+
+# 2. 按预测标签与真实标签拆分 _mix0p4 训练集，并分别重训攻击者 ASV
+python -m a082.bonus.sysclf split --vpc-root "$R" --mix-suffix _mix0p4 --p 0.4
+for subset in pred_knn pred_tts true_knn true_tts; do
+  python -m a082.bonus.attack train --vpc-root "$R" --mix-suffix _mix0p4 --subset "$subset"
+done
+
+# 3. 按测试句来源拆分 EER（后两项用于同时计算 routed_true）
+python -m a082.bonus.attack analyse --vpc-root "$R" --mix-suffix _mix0p4 \
+  --labels work/bonus/labels/mix0p4 \
+  --models single=exp/asv_anon_mix0p4 \
+           knn=exp/asv_anon_mix0p4__pred_knn \
+           tts=exp/asv_anon_mix0p4__pred_tts \
+           true_knn=exp/asv_anon_mix0p4__true_knn \
+           true_tts=exp/asv_anon_mix0p4__true_tts \
+  --json "$W/bonus/attack_mix0p4.json"
+```
+
+### 7.2 改进 A：级联输出再经 kNN-VC（`_mixA0p4`）
+
+```bash
+# 1. 生成 _ttsknn 与 _mixA0p4 并走官方评测
+python -m a082.knnvc.anonymize --config configs/ttsknn.yaml --source-suffix _tts \
+  --pool "$W/cache/pool_vox1" --vpc-root "$R" --sets all
+python -m a082.admix --vpc-root "$R" --tts-suffix _ttsknn --out-suffix _mixA0p4 --p 0.4
+python -m a082.eval.vpc run --vpc-root "$R" --suffix _mixA0p4
+
+# 2. 未重训旧分类器检测（同时生成 true_knn / true_tts 训练集子集）
+python -m a082.bonus.sysclf split --vpc-root "$R" --mix-suffix _mixA0p4 --p 0.4
+
+# 3. 知情攻击者重训分类器并执行分离攻击
+python -m a082.bonus.sysclf train --vpc-root "$R" --knn-suffix _knn1 --tts-suffix _ttsknn \
+  --out "$W/bonus/sysclf_A.pt"
+python -m a082.bonus.sysclf eval --vpc-root "$R" --model "$W/bonus/sysclf_A.pt" \
+  --sets eval --json "$W/bonus/sysclf_A_eval.json"
+python -m a082.bonus.sysclf split --vpc-root "$R" --model "$W/bonus/sysclf_A.pt" \
+  --mix-suffix _mixA0p4 --p 0.4 --name predA --no-true
+for subset in predA_knn predA_tts true_knn true_tts; do
+  python -m a082.bonus.attack train --vpc-root "$R" --mix-suffix _mixA0p4 --subset "$subset"
+done
+python -m a082.bonus.attack analyse --vpc-root "$R" --mix-suffix _mixA0p4 \
+  --labels work/bonus/labels/mixA0p4_predA \
+  --models single=exp/asv_anon_mixA0p4 \
+           knn=exp/asv_anon_mixA0p4__predA_knn \
+           tts=exp/asv_anon_mixA0p4__predA_tts \
+           true_knn=exp/asv_anon_mixA0p4__true_knn \
+           true_tts=exp/asv_anon_mixA0p4__true_tts \
+  --json "$W/bonus/attack_mixA0p4.json"
+```
+
+### 7.3 改进 B：按说话人固定所用系统（`_mix0p4spk`）
+
+```bash
+python -m a082.admix --vpc-root "$R" --level spk --p 0.4
+python -m a082.eval.vpc run --vpc-root "$R" --suffix _mix0p4spk
+python -m a082.bonus.sysclf split --vpc-root "$R" --mix-suffix _mix0p4spk --p 0.4 --level spk
+for subset in pred_knn pred_tts true_knn true_tts; do
+  python -m a082.bonus.attack train --vpc-root "$R" --mix-suffix _mix0p4spk --subset "$subset"
+done
+python -m a082.bonus.attack analyse --vpc-root "$R" --mix-suffix _mix0p4spk \
+  --labels work/bonus/labels/mix0p4spk \
+  --models single=exp/asv_anon_mix0p4spk \
+           knn=exp/asv_anon_mix0p4spk__pred_knn \
+           tts=exp/asv_anon_mix0p4spk__pred_tts \
+           true_knn=exp/asv_anon_mix0p4spk__true_knn \
+           true_tts=exp/asv_anon_mix0p4spk__true_tts \
+  --json "$W/bonus/attack_mix0p4spk.json"
+```
+
+### 7.4 有损转码后的隐私与可用性（`opus12k`）
+
+```bash
+for suffix in _orig _knn1 _tts _mix0p4; do
+  python -m a082.bonus.transcode make --vpc-root "$R" --suffix "$suffix" --codec opus12k
+  python -m a082.bonus.transcode evaluate --vpc-root "$R" --suffix "$suffix" --codec opus12k
+done
+```
 
 ## 8. 汇总
 
@@ -144,7 +229,9 @@ done
 python -m a082.eval.vpc report --vpc-root $R --out results/table1.md --json results/table1.json --fig4 results/fig4.png
 ```
 
-`results/table1.md` 逐行列出我们的结果、论文的数字和判定；`results/fig4.png` 是混合比例与 EER、UAR 的关系图。再运行 `make_web_results.py` 生成网页结果页的数据（建议先输出到独立目录，避免覆盖仓库内已交付的 `webapp/results.json` 与 `webapp/bonus.json`；不传 `--attack`/`--sysclf` 时只写 `results.json`、保留原有 `bonus.json`，传入不存在的路径会直接报错）：
+`results/table1.md` 逐行列出我们的结果、论文的数字和判定；`results/fig4.png` 是混合比例与 EER、UAR 的关系图。再运行 `make_web_results.py` 生成网页结果页的数据（不传 `--attack` 和 `--sysclf` 时只写 `results.json`、保留原有 `bonus.json`，传入不存在的路径会直接报错）：
+
+> **注意：** 生成完整加分实验结果时，应同时提供 `--attack` 和 `--sysclf`。仅提供其中一个参数时，生成的 `bonus.json` 只包含本次提供的数据，已有文件中的其他加分实验结果不会自动保留。建议始终输出到独立目录，核对结果后再更新网页数据。
 
 ```bash
 # 仅生成主实验结果（保留已有 bonus.json）
