@@ -16,8 +16,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import re
+import tempfile
 from pathlib import Path
+
+ATTACK_KEYS = {"mix_single", "mix_separated", "mix_knn_only", "mix_layers"}
+SYSCLF_KEYS = {"sysclf_accuracy"}
 
 SUFFIX_TO_ROW = {
     "_orig": "0", "_knn1": "1", "_knn2": "2", "_knn3d18": "3", "_knn3": "3",
@@ -99,6 +105,27 @@ def verdict(row: str, ours: dict, paper: dict) -> dict | None:
     return out
 
 
+def _finite_float(value, label: str) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        raise ValueError(f"invalid numeric value for {label}: {value!r}")
+    return float(value)
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--table", type=Path, required=True, help="results/table1.json")
@@ -107,23 +134,40 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, required=True, help="webapp directory")
     args = ap.parse_args(argv)
 
+    if not args.table.exists():
+        raise FileNotFoundError(f"--table file not found: {args.table}")
     table = json.loads(args.table.read_text(encoding="utf-8"))
-    raw_rows = table["rows"] if isinstance(table, dict) else table
+    if isinstance(table, dict):
+        raw_rows = table.get("rows")
+        if not isinstance(raw_rows, list):
+            raise ValueError(f"--table dict must contain a 'rows' list: {args.table}")
+    elif isinstance(table, list):
+        raw_rows = table
+    else:
+        raise ValueError(f"--table must be a JSON list or object with 'rows': {args.table}")
+
     rows, seen = [], set()
     for r in raw_rows:
+        if not isinstance(r, dict):
+            raise ValueError(f"table row must be a JSON object, got {type(r).__name__}")
         row = SUFFIX_TO_ROW.get(r.get("suffix")) or r.get("row")
         if row is None or row not in NAMES or row in seen:
             continue
         seen.add(row)
         if "paper" in r:
-            paper = r["paper"]
+            if not isinstance(r["paper"], dict):
+                raise ValueError(f"row {row} 'paper' must be a JSON object")
+            paper = {k: _finite_float(r["paper"].get(k), f"row {row} paper.{k}") for k in ("EER", "UAR", "WER")}
             raw_ours = r.get("ours")
-            ours = ({k: round(raw_ours[k], 3) for k in ("EER", "UAR", "WER")
+            if raw_ours is not None and not isinstance(raw_ours, dict):
+                raise ValueError(f"row {row} 'ours' must be a JSON object or null")
+            ours = ({k: round(_finite_float(raw_ours[k], f"row {row} ours.{k}"), 3) for k in ("EER", "UAR", "WER")
                      if raw_ours.get(k) is not None}
                     if raw_ours and any(raw_ours.get(k) is not None for k in ("EER", "UAR", "WER")) else None)
         else:
-            paper = {"EER": r["paper_eer"], "UAR": r["paper_uar"], "WER": r["paper_wer"]}
-            ours = ({k: round(r[k.lower()], 3) for k in ("EER", "UAR", "WER")
+            paper = {k: _finite_float(r.get(f"paper_{k.lower()}"), f"row {row} paper_{k.lower()}")
+                     for k in ("EER", "UAR", "WER")}
+            ours = ({k: round(_finite_float(r[k.lower()], f"row {row} {k.lower()}"), 3) for k in ("EER", "UAR", "WER")
                      if r.get(k.lower()) is not None}
                     if any(r.get(k) is not None for k in ("eer", "uar", "wer")) else None)
         rows.append({"row": row, "suffix": r["suffix"], "name": NAMES[row],
@@ -143,53 +187,87 @@ def main(argv=None) -> int:
             raise FileNotFoundError(f"{flag} file not found: {path}")
 
     write_bonus = args.attack is not None or args.sysclf is not None
-    bonus = {}
+    bonus: dict = {}
     bonus_path = args.out / "bonus.json"
     if write_bonus and bonus_path.exists():
         try:
             existing = json.loads(bonus_path.read_text(encoding="utf-8"))
-            if isinstance(existing, dict):
-                bonus.update(existing)
-        except json.JSONDecodeError:
-            pass
+        except json.JSONDecodeError as e:
+            raise ValueError(f"existing bonus.json is corrupted JSON: {bonus_path}") from e
+        if not isinstance(existing, dict):
+            raise ValueError(f"existing bonus.json must be a JSON object: {bonus_path}")
+        bonus.update(existing)
+
     if args.attack is not None:
         atk = load_json_loose(args.attack)
-        avg = atk.get("average", {})
-        routed = (avg.get("routed") or {}).get("all")
-        single = (avg.get("single") or {}).get("all")
+        if not isinstance(atk, dict) or not isinstance(atk.get("average"), dict):
+            raise ValueError(f"--attack input must be a JSON object with an 'average' object: {args.attack}")
+        avg = atk["average"]
+
+        def _atk_val(group: str, key: str) -> float | None:
+            grp = avg.get(group)
+            if grp is None:
+                return None
+            if not isinstance(grp, dict):
+                raise ValueError(f"--attack average.{group} must be a JSON object")
+            val = grp.get(key)
+            return None if val is None else _finite_float(val, f"attack average.{group}.{key}")
+
+        routed = _atk_val("routed", "all")
+        single = _atk_val("single", "all")
+        knn_only = _atk_val("knn", "all")
+        k_single = _atk_val("single", "test_knn")
+        new_attack: dict = {}
         if routed is not None:
-            bonus["mix_separated"] = {"0.4": round(routed, 3)}
+            new_attack["mix_separated"] = {"0.4": round(routed, 3)}
         if single is not None:
-            bonus["mix_single"] = {"0.4": round(single, 3)}
-        knn_only = (avg.get("knn") or {}).get("all")
+            new_attack["mix_single"] = {"0.4": round(single, 3)}
         if knn_only is not None:
-            bonus["mix_knn_only"] = {"0.4": round(knn_only, 3)}
+            new_attack["mix_knn_only"] = {"0.4": round(knn_only, 3)}
         # three-layer split of the p = 0.4 EER above the linear interpolation (report 5.1). With the cascade
         # trials uninformative, EER(p) = 100 p/2 + (1-p) EER_K when the global threshold sits at the K trials'
         # equal-error point; the rest of the measured EER is the single-threshold layer.
         k1_eer = (by_row.get("1") or {}).get("EER")
         k4_eer = (by_row.get("4") or {}).get("EER")
-        k_single = (avg.get("single") or {}).get("test_knn")
         if None not in (k1_eer, k4_eer, single, knn_only, k_single):
             p = 0.4
             ident = lambda e: 100 * p / 2 + (1 - p) * e
             linear = (1 - p) * k1_eer + p * k4_eer
-            bonus["mix_layers"] = {"0.4": {
+            new_attack["mix_layers"] = {"0.4": {
                 "linear": round(linear, 2), "dilution": round(knn_only - linear, 2),
                 "poisoning": round(ident(k_single) - knn_only, 2), "threshold": round(single - ident(k_single), 2),
                 "rational_estimate": round(ident(k1_eer), 2)}}
+        if not new_attack:
+            raise ValueError(f"--attack input contains no usable metrics: {args.attack}")
+        for k in ATTACK_KEYS:
+            bonus.pop(k, None)
+        bonus.update(new_attack)
+
     if args.sysclf is not None:
         clf = load_json_loose(args.sysclf)
-        vals = [v for d in clf.values() if isinstance(d, dict) for k, v in d.items() if k in ("knn", "tts")]
-        if vals:
-            bonus["sysclf_accuracy"] = round(sum(vals) / len(vals), 4)
+        if not isinstance(clf, dict):
+            raise ValueError(f"--sysclf input must be a JSON object: {args.sysclf}")
+        vals = []
+        for split, d in clf.items():
+            if not isinstance(d, dict):
+                raise ValueError(f"--sysclf entry {split!r} must be a JSON object")
+            for k in ("knn", "tts"):
+                if k in d and d[k] is not None:
+                    vals.append(_finite_float(d[k], f"sysclf.{split}.{k}"))
+        if not vals:
+            raise ValueError(f"--sysclf input contains no usable knn/tts accuracy values: {args.sysclf}")
+        for k in SYSCLF_KEYS:
+            bonus.pop(k, None)
+        bonus["sysclf_accuracy"] = round(sum(vals) / len(vals), 4)
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "results.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    results_text = json.dumps(rows, ensure_ascii=False, indent=1, allow_nan=False)
+    bonus_text = json.dumps(bonus, ensure_ascii=False, indent=1, allow_nan=False) if write_bonus else None
+
+    _write_atomic(args.out / "results.json", results_text)
     written = [str(args.out / "results.json")]
-    if write_bonus:
-        (args.out / "bonus.json").write_text(json.dumps(bonus, ensure_ascii=False, indent=1), encoding="utf-8")
-        written.append(str(args.out / "bonus.json"))
+    if bonus_text is not None:
+        _write_atomic(bonus_path, bonus_text)
+        written.append(str(bonus_path))
 
     measured = sum(1 for r in rows if r["ours"])
     print(f"rows {len(rows)} (measured {measured}); bonus: {bonus if write_bonus else '(preserved)'}")
