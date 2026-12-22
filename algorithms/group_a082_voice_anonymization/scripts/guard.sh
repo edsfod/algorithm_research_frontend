@@ -1,8 +1,8 @@
 #!/bin/bash
-# Safety net beside scripts/batch_queue.py: shut the machine down when no queue and no computation has run for
-# 20 minutes (e.g. the queue died), so an unattended machine does not keep billing. The queue shuts down by
-# itself when it finishes; this covers the cases where it cannot. `touch <work>/no_shutdown` disables both.
-#   tmux new -d -s guard "bash scripts/guard.sh /root/autodl-tmp/a082"
+# Safety net beside scripts/batch_queue.py: when no queue and no computation has run for 20 minutes,
+# exits safely by default; set AUTO_SHUTDOWN=1 on rented GPU instances to shut the machine down.
+# `touch <work>/no_shutdown` always disables shutdown.
+#   tmux new -d -s guard "AUTO_SHUTDOWN=1 bash scripts/guard.sh /root/autodl-tmp/a082"
 W=${1:?usage: guard.sh <work dir>}
 idle=0
 while true; do
@@ -15,9 +15,13 @@ while true; do
   else
     idle=$((idle + 1))
   fi
-  if [ $idle -ge 4 ] && [ ! -f "$W/no_shutdown" ]; then
-    echo "$(date '+%F %T') guard: nothing ran for 20 min, shutting down" >> "$W/logs/queue.log"
-    sync; shutdown; exit 0
+  if [ $idle -ge 4 ]; then
+    if [ "${AUTO_SHUTDOWN:-0}" = "1" ] && [ ! -f "$W/no_shutdown" ]; then
+      echo "$(date '+%F %T') guard: nothing ran for 20 min, shutting down" >> "$W/logs/queue.log"
+      sync; shutdown; exit 0
+    fi
+    echo "$(date '+%F %T') guard: nothing ran for 20 min (auto-shutdown disabled; set AUTO_SHUTDOWN=1 to enable)" >> "$W/logs/queue.log"
+    exit 0
   fi
   sleep 300
 done

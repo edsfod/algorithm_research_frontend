@@ -43,21 +43,43 @@ if [ "${FROM:-1}" -le 1 ]; then
 SRC=$(ls "$R"/data/libri_dev/wav/1272-128104-0000/*.wav | head -1)
 TGT=$(ls "$W"/corpora/voxceleb1/wav/id10270/*/*.wav | head -5)
 python scripts/check_knnvc_reference.py --hub-dir "$W/knn-vc" --source "$SRC" --target $TGT 2>&1 | tail -3 | tee -a "$OUT"
-say "1. kNN reference check: exit ${PIPESTATUS[0]} (0 = equal within 1e-3)"
+KNN_RC=${PIPESTATUS[0]}
+say "1. kNN reference check: exit $KNN_RC (0 = equal within 1e-3)"
+[ "$KNN_RC" -eq 0 ] || { say "FAIL: kNN reference check failed (exit $KNN_RC)"; exit 1; }
 
 # 2. row 0
 t=$(now)
-python -m a082.eval.vpc identity --vpc-root "$R" --sets libri_dev_enrolls,libri_dev_trials_f,libri_dev_trials_m,libri_test_enrolls,libri_test_trials_f,libri_test_trials_m,IEMOCAP_dev,IEMOCAP_test
-python -m a082.eval.vpc run --vpc-root "$R" --suffix _orig --stages pre
+python -m a082.eval.vpc identity --vpc-root "$R" --sets libri_dev_enrolls,libri_dev_trials_f,libri_dev_trials_m,libri_test_enrolls,libri_test_trials_f,libri_test_trials_m,IEMOCAP_dev,IEMOCAP_test || exit 1
+python -m a082.eval.vpc run --vpc-root "$R" --suffix _orig --stages pre || exit 1
 say "2. row 0 evaluation (eval_pre): $(( $(now) - t )) s"
-python -m a082.eval.vpc collect --vpc-root "$R" --suffix _orig --row 0 | tee -a "$OUT"
+python -m a082.eval.vpc collect --vpc-root "$R" --suffix _orig --row 0 --json "$W/logs/row0_collect.json" | tee -a "$OUT"
+COLLECT_RC=${PIPESTATUS[0]}
+[ "$COLLECT_RC" -eq 0 ] || { say "FAIL: row 0 collect failed (exit $COLLECT_RC)"; exit 1; }
 say "   paper: EER 10.511 / 0.931 / 8.761 / 0.418, WER 1.807 / 1.844 (each within 0.05)"
+python - "$W/logs/row0_collect.json" <<'PY' || { say "FAIL: row 0 metrics out of tolerance (0.05)"; exit 1; }
+import json, sys
+m = json.loads(open(sys.argv[1], encoding="utf-8").read())
+exp_eer = {"dev_f": 10.511, "dev_m": 0.931, "test_f": 8.761, "test_m": 0.418}
+exp_wer = {"dev": 1.807, "test": 1.844}
+bad = []
+for k, ref in exp_eer.items():
+    v = (m.get("EER") or {}).get(k)
+    if v is None or abs(v - ref) > 0.05:
+        bad.append(f"EER.{k}={v} (expected {ref} +-0.05)")
+for k, ref in exp_wer.items():
+    v = (m.get("WER") or {}).get(k)
+    if v is None or abs(v - ref) > 0.05:
+        bad.append(f"WER.{k}={v} (expected {ref} +-0.05)")
+if bad:
+    print("row 0 check failed: " + "; ".join(bad), file=sys.stderr)
+    sys.exit(1)
+PY
 fi
 say "   CPU threads per process: $(python -c 'import a082; print(a082.threads())') (cgroup quota or A082_THREADS)"
 
 # 3a. VoxCeleb1 test speakers into the pool cache
-python -m a082.knnvc.pool scan-voxceleb "$W/corpora/voxceleb1/wav" "$W/pool_vox1.json"
-python - "$W" <<'PY'
+python -m a082.knnvc.pool scan-voxceleb "$W/corpora/voxceleb1/wav" "$W/pool_vox1.json" || exit 1
+python - "$W" <<'PY' || exit 1
 import json, sys
 from pathlib import Path
 w = Path(sys.argv[1]); m = json.loads((w / "pool_vox1.json").read_text())
@@ -68,7 +90,7 @@ sub = {k: v for k, v in m.items() if k in test} or dict(list(m.items())[:40])
 print(f"{len(sub)} test speakers")
 PY
 t=$(now)
-python -m a082.knnvc.pool build "$W/pool_speed.json" "$W/cache/pool_vox1"
+python -m a082.knnvc.pool build "$W/pool_speed.json" "$W/cache/pool_vox1" || exit 1
 say "3a. pool build, VoxCeleb1 test speakers: $(( $(now) - t )) s"
 mkdir -p "$W/cache/pool_speed"
 for f in "$W"/cache/pool_vox1/*.pt; do   # the speed run uses only these speakers
@@ -79,7 +101,7 @@ done
 sed 's/^suffix:.*/suffix: _speedknn/' configs/knn1.yaml > "$W/knn_speed.yaml"
 t=$(now)
 python -m a082.knnvc.anonymize --config "$W/knn_speed.yaml" --pool "$W/cache/pool_speed" --vpc-root "$R" \
-  --sets libri_dev_trials_f --shard 0/5 > "$W/logs/speed_knn.log" 2>&1
+  --sets libri_dev_trials_f --shard 0/5 > "$W/logs/speed_knn.log" 2>&1 || { say "FAIL: kNN-VC speed run failed"; exit 1; }
 say "3b. kNN-VC (row 1): $(rtf libri_dev_trials_f _speedknn $(( $(now) - t )))"
 
 # 3c. cascade speed (Whisper medium.en is downloaded on first use); no cached transcripts, or Whisper is skipped
@@ -87,13 +109,13 @@ rm -rf "$W/work/speed_transcripts"
 t=$(now)
 python -m a082.cascade.anonymize --vpc-root "$R" --piper-model "$W/cache/piper/en_US-libritts_r-medium.onnx" \
   --suffix _speedtts --transcripts "$W/work/speed_transcripts" --sets libri_dev_trials_f --shard 0/5 \
-  > "$W/logs/speed_tts.log" 2>&1
+  > "$W/logs/speed_tts.log" 2>&1 || { say "FAIL: cascade speed run failed"; exit 1; }
 say "3c. cascade (row 4): $(rtf libri_dev_trials_f _speedtts $(( $(now) - t ))) (includes the Whisper download)"
 
 # 3d. WavLM conversion training speed and memory
 SPK=$(python -c "import json; m=json.load(open('$W/pool_speed.json')); print(max(m, key=lambda k: len(m[k])))")
 python -m a082.wavlm_conv.train prepare-target --manifest "$W/pool_speed.json" --pool "$W/cache/pool_speed" \
-  --out "$W/wc/speed_target.pt" --speaker "$SPK" > "$W/logs/speed_wc.log" 2>&1
+  --out "$W/wc/speed_target.pt" --speaker "$SPK" > "$W/logs/speed_wc.log" 2>&1 || { say "FAIL: prepare-target failed"; exit 1; }
 sed 's/^steps:.*/steps: 200/; s/^name:.*/name: wc_speed/' configs/wc5.yaml > "$W/wc_speed.yaml"
 python -m a082.wavlm_conv.train train --config "$W/wc_speed.yaml" --vpc-root "$R" --target "$W/wc/speed_target.pt" \
   --manifest "$W/pool_speed.json" --out "$W/wc/speed" --log-every 50 --save-every 1000 >> "$W/logs/speed_wc.log" 2>&1 &
@@ -101,8 +123,11 @@ PID=$!; PEAK=0
 while kill -0 $PID 2>/dev/null; do
   m=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1); [ "$m" -gt "$PEAK" ] && PEAK=$m; sleep 5
 done
-say "3d. WavLM conversion training (row 5 config): $(grep -o '[0-9.]* it/s' "$W/logs/speed_wc.log" | tail -1), peak GPU memory ${PEAK} MiB"
-grep -E "Error|error" "$W/logs/speed_wc.log" | tail -2 | tee -a "$OUT"
+wait "$PID"
+TRAIN_RC=$?
+say "3d. WavLM conversion training (row 5 config): $(grep -o '[0-9.]* it/s' "$W/logs/speed_wc.log" | tail -1 || true), peak GPU memory ${PEAK} MiB"
+grep -E "Error|error" "$W/logs/speed_wc.log" | tail -2 | tee -a "$OUT" || true
+[ "$TRAIN_RC" -eq 0 ] || { say "FAIL: WavLM speed training failed (exit $TRAIN_RC)"; exit 1; }
 
 # clean up the throwaway outputs
 rm -rf "$R"/data/*_speedknn "$R"/data/*_speedtts "$W/work/speed_transcripts" "$W/cache/pool_speed" "$W/wc/speed" "$W/wc/speed_target.pt"

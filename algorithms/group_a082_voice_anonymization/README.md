@@ -137,7 +137,7 @@ sudo WHISPER_MODEL=medium.en bash deploy/install_cpu.sh /opt/a082 "$ASSETS" # �
 
 **4. 完整复现表 1。** 需要 GPU、VPC 2024 评测框架和数据集，按 [`docs/REPRODUCE.md`](docs/REPRODUCE.md) 的手动流程顺序执行。
 
-> **警告（批处理编排脚本含自动关机逻辑）：** `scripts/batch_queue.py`、`scripts/guard.sh`、`scripts/lanes.sh` 是针对按时计费 GPU 租赁实例设计的实验编排工具，常规手动复现无需运行。其中 `batch_queue.py` 在无任务可执行超过 600 秒后默认尝试执行 `shutdown`，`guard.sh` 也包含自动关机机制，**禁止在共享服务器或未获关机授权的机器上直接运行**；如确需使用，必须提前通过 `mkdir -p "$W" && touch "$W/no_shutdown"` 禁用自动关机。此外，`batch_queue.py` 部分任务依赖 `$W/done/pool.done` 等完成标记（由 `lanes.sh` 创建，手动构建目标池不会自动生成），不能未经检查直接衔接手动流程。建议直接按照 [`docs/REPRODUCE.md`](docs/REPRODUCE.md) 的手动步骤复现。
+> **注意（批处理编排脚本定位与标记依赖）：** `scripts/batch_queue.py`、`scripts/guard.sh`、`scripts/lanes.sh` 是针对按时计费 GPU 租赁实例设计的实验编排工具，常规手动复现无需运行。`batch_queue.py` 与 `guard.sh` **默认不自动关机**（仅在显式启用 `--auto-shutdown` 或 `AUTO_SHUTDOWN=1` 且未创建 `$W/no_shutdown` 时才执行 `shutdown`，共享服务器或未获关机授权的机器禁止开启）。此外，`batch_queue.py` 部分任务依赖 `$W/done/pool.done` 等完成标记（由 `lanes.sh` 创建，手动构建目标池不会自动生成），不能未经检查直接衔接手动流程。建议直接按照 [`docs/REPRODUCE.md`](docs/REPRODUCE.md) 的手动步骤复现。
 
 ## 数据与许可
 

@@ -10,7 +10,8 @@ Evaluations take one GPU each and run in separate framework copies (--workspace 
 fails gets <id>.failed and blocks only its dependants.
 
 When nothing runs and nothing more can start, the queue writes logs/queue_end.txt and, after a grace period,
-shuts the machine down (AutoDL stops billing the GPUs). Create <work>/no_shutdown to prevent that.
+exits safely by default. Pass --auto-shutdown (or set AUTO_SHUTDOWN=1) on rented GPU instances to shut the
+machine down when idle; creating <work>/no_shutdown always disables shutdown.
 Status: logs/queue.log (events), logs/queue_status.json (running, done, failed, waiting).
 Tasks added while the queue runs: <work>/tasks_extra.json, a list of objects with the fields of `Task` (commands may
 use {W}, {R}, {LOGS}, {POOL}, {PIPER}); the file is read again every cycle, new ids are added. Finished shards leave
@@ -34,6 +35,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _args = sys.argv[1:]
+AUTO_SHUTDOWN = os.environ.get("AUTO_SHUTDOWN") == "1"
+if "--auto-shutdown" in _args:
+    AUTO_SHUTDOWN = True
+    _args.remove("--auto-shutdown")
 ONLY = None
 if "--only" in _args:
     _i = _args.index("--only")
@@ -458,8 +463,9 @@ def main() -> None:
             stuck = [t.id for t in T if not is_done(t.id) and not is_failed(t.id) and blocked(t)]
             if time.time() - idle_since > GRACE_S:
                 (LOGS / "queue_end.txt").write_text(json.dumps({**status, "blocked_by_failure": stuck}, indent=1))
-                if (W / "no_shutdown").exists():
-                    log("nothing left to run; no_shutdown present, queue exits")
+                if not AUTO_SHUTDOWN or (W / "no_shutdown").exists():
+                    reason = "no_shutdown present" if (W / "no_shutdown").exists() else "auto-shutdown disabled by default"
+                    log(f"nothing left to run; {reason}, queue exits")
                     return
                 log("nothing left to run; shutting the machine down")
                 subprocess.run(["sync"])

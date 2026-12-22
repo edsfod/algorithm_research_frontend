@@ -144,6 +144,14 @@ def main(argv=None) -> int:
 
     write_bonus = args.attack is not None or args.sysclf is not None
     bonus = {}
+    bonus_path = args.out / "bonus.json"
+    if write_bonus and bonus_path.exists():
+        try:
+            existing = json.loads(bonus_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                bonus.update(existing)
+        except json.JSONDecodeError:
+            pass
     if args.attack is not None:
         atk = load_json_loose(args.attack)
         avg = atk.get("average", {})

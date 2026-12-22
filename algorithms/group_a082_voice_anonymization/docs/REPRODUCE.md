@@ -26,7 +26,7 @@ export W=/root/a082
 export R="$W/vpc2024"
 ```
 
-> **警告（批处理编排脚本含自动关机逻辑）：** `scripts/batch_queue.py`、`scripts/guard.sh`、`scripts/lanes.sh` 是针对按时计费 GPU 租赁实例设计的实验编排工具，常规手动复现无需运行。其中 `batch_queue.py` 在无任务可执行超过 600 秒后默认尝试执行 `shutdown`，`guard.sh` 也存在自动关机机制，**禁止在共享服务器或未获关机授权的机器上直接运行**；如确需使用，必须提前执行 `mkdir -p "$W" && touch "$W/no_shutdown"` 禁用自动关机。此外，`batch_queue.py` 部分任务依赖 `$W/done/pool.done` 等完成标记（由 `lanes.sh` 创建，手动构建目标池不会自动生成），不能未经检查直接衔接手动复现流程。推荐直接按照本文后续章节的手动流程执行。
+> **注意（批处理编排脚本定位与标记依赖）：** `scripts/batch_queue.py`、`scripts/guard.sh`、`scripts/lanes.sh` 是针对按时计费 GPU 租赁实例设计的实验编排工具，常规手动复现无需运行。其中 `batch_queue.py` 与 `guard.sh` **默认不自动关机**（空闲超时后安全退出），仅在显式启用 `--auto-shutdown` 或 `AUTO_SHUTDOWN=1` 且不存在 `$W/no_shutdown` 时才会执行 `shutdown`；在共享服务器或未获关机授权的机器上禁止启用自动关机。此外，`batch_queue.py` 部分任务依赖 `$W/done/pool.done` 等完成标记（由 `lanes.sh` 创建，手动构建目标池不会自动生成），不能未经检查直接衔接手动复现流程。推荐直接按照本文后续章节的手动流程执行。
 
 ## 1. 安装（约 1 h，大部分时间在下载）
 
@@ -231,7 +231,7 @@ python -m a082.eval.vpc report --vpc-root $R --out results/table1.md --json resu
 
 `results/table1.md` 逐行列出我们的结果、论文的数字和判定；`results/fig4.png` 是混合比例与 EER、UAR 的关系图。再运行 `make_web_results.py` 生成网页结果页的数据（不传 `--attack` 和 `--sysclf` 时只写 `results.json`、保留原有 `bonus.json`，传入不存在的路径会直接报错）：
 
-> **注意：** 生成完整加分实验结果时，应同时提供 `--attack` 和 `--sysclf`。仅提供其中一个参数时，生成的 `bonus.json` 只包含本次提供的数据，已有文件中的其他加分实验结果不会自动保留。建议始终输出到独立目录，核对结果后再更新网页数据。
+> **注意：** 仅提供 `--attack` 或 `--sysclf` 其中一个参数时，脚本会保留输出目录已有 `bonus.json` 中的其余加分字段，仅增量更新本次传入的参数对应的字段；若目标目录原先没有 `bonus.json`，则需同时提供两项才能生成完整的加分实验结果。建议始终输出到独立目录，核对结果后再更新网页数据。
 
 ```bash
 # 仅生成主实验结果（保留已有 bonus.json）
