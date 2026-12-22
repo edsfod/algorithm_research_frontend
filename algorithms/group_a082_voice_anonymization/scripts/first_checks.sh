@@ -125,6 +125,17 @@ fi
 THREADS=$(python -c 'import a082; print(a082.threads())' 2>/dev/null || echo "unknown")
 say "   CPU threads per process: $THREADS (cgroup quota or A082_THREADS)"
 
+# A failed run may leave WAVs or last.pt that the normal pipelines would resume.
+# Only these exact scratch paths belong to this benchmark.
+clean_speed() {
+  rm -rf -- "$R/data/libri_dev_trials_f_speedknn" "$R/data/libri_dev_trials_f_speedtts" \
+    "$W/work/speed_transcripts" "$W/cache/pool_speed" "$W/wc/speed" "$W/wc/speed_target.pt" || {
+    say "FAIL: cannot clean speed outputs"
+    exit 1
+  }
+}
+clean_speed
+
 # 3a. VoxCeleb1 test speakers into the pool cache
 [ -f configs/knn1.yaml ] || { say "FAIL: missing configs/knn1.yaml"; exit 1; }
 [ -f configs/wc5.yaml ] || { say "FAIL: missing configs/wc5.yaml"; exit 1; }
@@ -146,7 +157,8 @@ say "3a. pool build, VoxCeleb1 test speakers: $(( $(now) - t )) s"
 mkdir -p "$W/cache/pool_speed" || exit 1
 for f in "$W"/cache/pool_vox1/*.pt; do   # the speed run uses only these speakers
   [ -e "$f" ] || { say "FAIL: no .pt files built in $W/cache/pool_vox1"; exit 1; }
-  ln -sf "$f" "$W/cache/pool_speed/"; ln -sf "${f%.pt}.frames" "$W/cache/pool_speed/"
+  ln -sf "$f" "$W/cache/pool_speed/" || exit 1
+  ln -sf "${f%.pt}.frames" "$W/cache/pool_speed/" || exit 1
 done
 
 # 3b. kNN-VC speed
@@ -162,7 +174,6 @@ say "3b. kNN-VC (row 1): $result"
 
 # 3c. cascade speed (Whisper medium.en is downloaded on first use); no cached transcripts, or Whisper is skipped
 [ -f "$W/cache/piper/en_US-libritts_r-medium.onnx" ] || { say "FAIL: missing Piper model $W/cache/piper/en_US-libritts_r-medium.onnx"; exit 1; }
-rm -rf "$W/work/speed_transcripts"
 t=$(now)
 python -m a082.cascade.anonymize --vpc-root "$R" --piper-model "$W/cache/piper/en_US-libritts_r-medium.onnx" \
   --suffix _speedtts --transcripts "$W/work/speed_transcripts" --sets libri_dev_trials_f --shard 0/5 \
@@ -192,6 +203,5 @@ say "3d. WavLM conversion training (row 5 config): ${SPEED_METRIC:-n/a}, peak GP
 grep -E "Error|error" "$W/logs/speed_wc.log" | tail -2 | tee -a "$OUT" || true
 [ "$TRAIN_RC" -eq 0 ] || { say "FAIL: WavLM speed training failed (exit $TRAIN_RC)"; exit 1; }
 
-# clean up the throwaway outputs
-rm -rf "$R"/data/*_speedknn "$R"/data/*_speedtts "$W/work/speed_transcripts" "$W/cache/pool_speed" "$W/wc/speed" "$W/wc/speed_target.pt"
+clean_speed
 say "== done $(date '+%F %T'); full log: logs/first_checks.log"

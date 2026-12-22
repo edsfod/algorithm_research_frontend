@@ -60,8 +60,10 @@ python -c "import torch, a082; print(torch.__version__)" || exit 1
 ## 2. 正确性检查与测速（约 1–1.5 h）
 
 ```bash
-bash scripts/first_checks.sh $W           # 汇总在 $W/logs/first_checks.txt
+bash scripts/first_checks.sh "$W"           # 汇总在 $W/logs/first_checks.txt
 ```
+
+测速前会清除上次中断留下的专用测速音频、转写、临时目标池链接和 WavLM 测速检查点，清理失败时停止。正式实验的断点和目标池缓存保留。同一个工作目录请勿并发运行两次测速。
 
 | 检查 | 通过的标准 |
 |---|---|
@@ -231,7 +233,11 @@ python -m a082.eval.vpc report --vpc-root $R --out results/table1.md --json resu
 
 `results/table1.md` 逐行列出我们的结果、论文的数字和判定；`results/fig4.png` 是混合比例与 EER、UAR 的关系图。再运行 `make_web_results.py` 生成网页结果页的数据（不传 `--attack` 和 `--sysclf` 时只写 `results.json`、保留原有 `bonus.json`，传入不存在的路径会直接报错）：
 
-> **注意：** `bonus.json` 的增量更新以实验类别为单位（攻击实验组：`mix_single`、`mix_separated`、`mix_knn_only`、`mix_layers`；分类器组：`sysclf_accuracy`）。仅传 `--sysclf` 时保留已有攻击实验组；仅传 `--attack` 时保留已有分类器组，并先清除攻击实验组的历史派生字段（如新输入缺少三层分解所需字段时不会沿用失效的旧 `mix_layers`）。两项皆不传时保持原 `bonus.json` 不动；显式指定的文件不存在、输入数据含非法/非有限数值或已有 `bonus.json` 损坏时，脚本会在写入前直接报错并保留原文件（写入采用同目录临时文件原子替换）。建议继续优先输出到独立目录，核对结果后再更新网页数据。
+> **注意：** `bonus.json` 的增量更新以实验类别为单位（攻击实验组：`mix_single`、`mix_separated`、`mix_knn_only`、`mix_layers`；分类器组：`sysclf_accuracy`）。仅传 `--sysclf` 时保留已有攻击实验组；仅传 `--attack` 时保留已有分类器组，并先清除攻击实验组的历史派生字段（如新输入缺少三层分解所需字段时不会沿用失效的旧 `mix_layers`）。两项皆不传时不读取或改写原有的 `bonus.json`。
+
+主表至少要有一行可识别的实验，允许只复现部分系统。EER、UAR 使用 0–100 的百分数，WER 非负且允许超过 100%，分类准确率使用 0–1 的比例。输入路径不存在、指标非法或更新加分结果时发现历史加分文件损坏，脚本会在发布前报错。
+
+输出先写到临时目录，再逐文件原子替换。两个文件不具备整体原子性。第二次替换失败时脚本会尝试恢复原主表，若恢复也失败，请按报错路径取回备份。建议继续优先输出到独立目录，核对结果后再更新网页数据。
 
 ```bash
 # 仅生成主实验结果（保留已有 bonus.json）

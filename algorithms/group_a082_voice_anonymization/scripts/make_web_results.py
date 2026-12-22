@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -66,19 +67,23 @@ def qualitative(row: str, ours: dict, by_row: dict) -> str | None:
     return "ok" if all(checks) else "not met"
 
 
+def _reject_constant(token: str):
+    raise ValueError(f"invalid JSON number: {token}")
+
+
 def load_json_loose(path: Path):
     """Parse a file that may have log lines around the JSON object."""
     text = path.read_text(encoding="utf-8", errors="ignore")
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=_reject_constant)
     except json.JSONDecodeError:
         pass
-    dec = json.JSONDecoder()
+    dec = json.JSONDecoder(parse_constant=_reject_constant)
     for m in reversed(list(re.finditer(r"^\{", text, re.M))):
         try:
             obj, _ = dec.raw_decode(text, m.start())
             return obj
-        except ValueError:
+        except json.JSONDecodeError:
             continue
     raise ValueError(f"no JSON object found in {path}")
 
@@ -105,25 +110,48 @@ def verdict(row: str, ours: dict, paper: dict) -> dict | None:
     return out
 
 
-def _finite_float(value, label: str) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+def _metric(value, label: str, maximum: float | None = 100.0) -> float:
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < 0 or (maximum is not None and value > maximum)):
         raise ValueError(f"invalid numeric value for {label}: {value!r}")
     return float(value)
 
 
-def _write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+def _table_metric(value, label: str, key: str) -> float:
+    # Insertions can push word error rates above 100%.
+    return _metric(value, label, None if key == "WER" else 100.0)
+
+
+def _publish(out: Path, results: str, bonus: str | None) -> None:
+    """Stage both files, replace individually and roll back on a failed second replace."""
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / "results.json"
+    stage = Path(tempfile.mkdtemp(dir=out, prefix=".web-results-"))
+    backup = stage / "previous.json"
+    keep_backup = False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+        (stage / "results.json").write_text(results, encoding="utf-8", newline="\n")
+        if bonus is not None:
+            (stage / "bonus.json").write_text(bonus, encoding="utf-8", newline="\n")
+            if target.exists():
+                shutil.copy2(target, backup)
+        os.replace(stage / "results.json", target)
+        if bonus is not None:
+            try:
+                os.replace(stage / "bonus.json", out / "bonus.json")
+            except OSError:
+                if backup.exists():
+                    try:
+                        os.replace(backup, target)
+                    except OSError as exc:
+                        keep_backup = True
+                        raise RuntimeError(f"results.json rollback failed, recover from {backup}") from exc
+                else:
+                    target.unlink(missing_ok=True)
+                raise
+    finally:
+        if not keep_backup:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def main(argv=None) -> int:
@@ -157,21 +185,23 @@ def main(argv=None) -> int:
         if "paper" in r:
             if not isinstance(r["paper"], dict):
                 raise ValueError(f"row {row} 'paper' must be a JSON object")
-            paper = {k: _finite_float(r["paper"].get(k), f"row {row} paper.{k}") for k in ("EER", "UAR", "WER")}
+            paper = {k: _table_metric(r["paper"].get(k), f"row {row} paper.{k}", k) for k in ("EER", "UAR", "WER")}
             raw_ours = r.get("ours")
             if raw_ours is not None and not isinstance(raw_ours, dict):
                 raise ValueError(f"row {row} 'ours' must be a JSON object or null")
-            ours = ({k: round(_finite_float(raw_ours[k], f"row {row} ours.{k}"), 3) for k in ("EER", "UAR", "WER")
+            ours = ({k: round(_table_metric(raw_ours[k], f"row {row} ours.{k}", k), 3) for k in ("EER", "UAR", "WER")
                      if raw_ours.get(k) is not None}
                     if raw_ours and any(raw_ours.get(k) is not None for k in ("EER", "UAR", "WER")) else None)
         else:
-            paper = {k: _finite_float(r.get(f"paper_{k.lower()}"), f"row {row} paper_{k.lower()}")
+            paper = {k: _table_metric(r.get(f"paper_{k.lower()}"), f"row {row} paper_{k.lower()}", k)
                      for k in ("EER", "UAR", "WER")}
-            ours = ({k: round(_finite_float(r[k.lower()], f"row {row} {k.lower()}"), 3) for k in ("EER", "UAR", "WER")
+            ours = ({k: round(_table_metric(r[k.lower()], f"row {row} {k.lower()}", k), 3) for k in ("EER", "UAR", "WER")
                      if r.get(k.lower()) is not None}
                     if any(r.get(k) is not None for k in ("eer", "uar", "wer")) else None)
         rows.append({"row": row, "suffix": r["suffix"], "name": NAMES[row],
                      "paper": paper, "ours": ours, "verdict": verdict(row, ours or {}, paper)})
+    if not rows:
+        raise ValueError("--table contains no recognized experiment rows")
     order = {k: i for i, k in enumerate(["0", "1", "2", "3", "4", "mix0.2", "mix0.325", "mix0.4",
                                          "5", "6", "7", "8"])}
     rows.sort(key=lambda x: order[x["row"]])
@@ -191,11 +221,19 @@ def main(argv=None) -> int:
     bonus_path = args.out / "bonus.json"
     if write_bonus and bonus_path.exists():
         try:
-            existing = json.loads(bonus_path.read_text(encoding="utf-8"))
+            existing = json.loads(bonus_path.read_text(encoding="utf-8"), parse_constant=_reject_constant)
         except json.JSONDecodeError as e:
             raise ValueError(f"existing bonus.json is corrupted JSON: {bonus_path}") from e
         if not isinstance(existing, dict):
             raise ValueError(f"existing bonus.json must be a JSON object: {bonus_path}")
+        if "sysclf_accuracy" in existing:
+            _metric(existing["sysclf_accuracy"], "existing sysclf_accuracy", 1.0)
+        for key in ATTACK_KEYS - {"mix_layers"}:
+            if key in existing:
+                if not isinstance(existing[key], dict):
+                    raise ValueError(f"existing {key} must be a JSON object")
+                for ratio, value in existing[key].items():
+                    _metric(value, f"existing {key}.{ratio}")
         bonus.update(existing)
 
     if args.attack is not None:
@@ -211,7 +249,7 @@ def main(argv=None) -> int:
             if not isinstance(grp, dict):
                 raise ValueError(f"--attack average.{group} must be a JSON object")
             val = grp.get(key)
-            return None if val is None else _finite_float(val, f"attack average.{group}.{key}")
+            return None if val is None else _metric(val, f"attack average.{group}.{key}")
 
         routed = _atk_val("routed", "all")
         single = _atk_val("single", "all")
@@ -253,7 +291,7 @@ def main(argv=None) -> int:
                 raise ValueError(f"--sysclf entry {split!r} must be a JSON object")
             for k in ("knn", "tts"):
                 if k in d and d[k] is not None:
-                    vals.append(_finite_float(d[k], f"sysclf.{split}.{k}"))
+                    vals.append(_metric(d[k], f"sysclf.{split}.{k}", 1.0))
         if not vals:
             raise ValueError(f"--sysclf input contains no usable knn/tts accuracy values: {args.sysclf}")
         for k in SYSCLF_KEYS:
@@ -263,10 +301,9 @@ def main(argv=None) -> int:
     results_text = json.dumps(rows, ensure_ascii=False, indent=1, allow_nan=False)
     bonus_text = json.dumps(bonus, ensure_ascii=False, indent=1, allow_nan=False) if write_bonus else None
 
-    _write_atomic(args.out / "results.json", results_text)
+    _publish(args.out, results_text, bonus_text)
     written = [str(args.out / "results.json")]
     if bonus_text is not None:
-        _write_atomic(bonus_path, bonus_text)
         written.append(str(bonus_path))
 
     measured = sum(1 for r in rows if r["ours"])
